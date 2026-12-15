@@ -1,0 +1,113 @@
+name: KFU PWA - Setup Deployment
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: kfu-pwa-deployment
+  cancel-in-progress: false
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Extract and validate KFU source
+        shell: bash
+        run: |
+          set -euo pipefail
+          export STAGE="$RUNNER_TEMP/kfu-pwa-deploy"
+          mkdir -p "$STAGE"
+          python - <<'PY'
+          import os, pathlib, stat, zipfile
+          src=pathlib.Path('KFU-PWA-v0.1.zip')
+          dest=pathlib.Path(os.environ['STAGE'])
+          root='KFU-PWA-v0.1'
+          required={'Dockerfile','.dockerignore','.env.example','README.md','server.py','public/index.html','public/app.js','public/sw.js','public/manifest.webmanifest','skill/SKILL.md','skill/prepare.py','tests/test_core.py'}
+          allowed_dirs={'public','skill','tests'}
+          allowed_root={'Dockerfile','.dockerignore','.env.example','README.md','TEST-REPORT.md','server.py'}
+          seen=set()
+          with zipfile.ZipFile(src) as z:
+              if len(z.infolist())>500 or sum(i.file_size for i in z.infolist())>20*1024*1024:
+                  raise ValueError('ZIP too large')
+              for i in z.infolist():
+                  p=pathlib.PurePosixPath(i.filename)
+                  if p.is_absolute() or '..' in p.parts or '\\' in i.filename or not p.parts or p.parts[0]!=root or stat.S_ISLNK(i.external_attr >> 16):
+                      raise ValueError('Unexpected ZIP path: '+i.filename)
+                  if i.is_dir(): continue
+                  rel=pathlib.PurePosixPath(*p.parts[1:]); name=str(rel)
+                  if name in seen or not (name in allowed_root or (len(rel.parts)==2 and rel.parts[0] in allowed_dirs and not rel.name.startswith('.'))):
+                      raise ValueError('Unexpected or duplicate file: '+name)
+                  seen.add(name); out=dest.joinpath(*rel.parts); out.parent.mkdir(parents=True,exist_ok=True); out.write_bytes(z.read(i))
+          if not required <= seen: raise ValueError('Missing files: '+str(required-seen))
+          print('Extracted',len(seen),'files')
+          PY
+          cd "$STAGE"
+          export PYTHONDONTWRITEBYTECODE=1 KFU_DATA="$RUNNER_TEMP/kfu-test-data"
+          python -m unittest discover -s tests -v
+          node --check public/app.js
+          node --check public/sw.js
+          python - <<'PY'
+          import os,subprocess,sys,time,urllib.request,json
+          env={**os.environ,'KFU_ACCESS_TOKEN':'local-smoke-test-only','PORT':'18765','HOST':'127.0.0.1'}
+          p=subprocess.Popen([sys.executable,'server.py'],env=env)
+          try:
+              for _ in range(50):
+                  try:
+                      with urllib.request.urlopen('http://127.0.0.1:18765/',timeout=1) as r:
+                          assert r.status==200
+                      break
+                  except OSError: time.sleep(.1)
+              else: raise RuntimeError('HTTP server failed to start')
+              req=urllib.request.Request('http://127.0.0.1:18765/api/config',headers={'Authorization':'Bearer local-smoke-test-only'})
+              with urllib.request.urlopen(req) as r: assert 'workflow' in json.load(r)
+              print('HTTP smoke test passed')
+          finally:
+              p.terminate(); p.wait(timeout=10)
+          PY
+      - name: Publish isolated deployment branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          BRANCH=kfu-pwa-deploy
+          STAGE="$RUNNER_TEMP/kfu-pwa-deploy"
+          # Only this dedicated branch is modified. No force push.
+          set +e
+          git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null
+          RC=$?
+          set -e
+          if [ "$RC" = 0 ]; then
+            git fetch origin "refs/heads/$BRANCH"
+            git switch --detach FETCH_HEAD
+            test -f .kfu-pwa-managed || { echo 'Existing branch is not managed by this installer. Aborting.'; exit 1; }
+            git rm -r --ignore-unmatch .
+          elif [ "$RC" = 2 ]; then
+            git switch --orphan "$BRANCH"
+          else
+            echo 'Could not inspect remote branch'; exit 1
+          fi
+          cp -a "$STAGE"/. .
+          printf 'KFU PWA deployment branch\n' > .kfu-pwa-managed
+          printf 'data/\n.env\n__pycache__/\n*.pyc\n' > .gitignore
+          git add -A
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --cached --quiet; then
+            git commit -m 'Prepare KFU PWA v0.1 for Docker hosting'
+          fi
+          git push origin "HEAD:refs/heads/$BRANCH"
+          {
+            echo '## KFU PWA source ready'
+            echo 'Branch: `kfu-pwa-deploy`'
+            echo 'Next: connect this branch to a Render Docker Web Service.'
+            echo 'This workflow does not create a hosting account or deploy a live URL.'
+            echo 'Set server secrets in the hosting dashboard, never in GitHub source.'
+          } >> "$GITHUB_STEP_SUMMARY"
