@@ -1,29 +1,58 @@
-# KreasiFlow Universal PWA v0.3
-# Place this file at the root of KreasiFlowUnivers, not in .github/workflows.
-services:
-  - type: web
-    name: kfu-studio
-    runtime: docker
-    plan: free
-    branch: main
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    autoDeployTrigger: commit
-    healthCheckPath: /
-    envVars:
-      - key: KFU_ACCESS_TOKEN
-        generateValue: true
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GEMINI_MODEL
-        sync: false
-      - key: GITHUB_TOKEN
-        sync: false
-      - key: GITHUB_REPO
-        value: alfianzikri63-blip/BedahKlasik
-      - key: GITHUB_REF
-        value: main
-      - key: GITHUB_WORKFLOW
-        value: kfu-staged-render.yml
-      - key: KFU_DATA
-        value: /data
+name: KFU PWA Auto Deploy
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'KFU-PWA-v*.zip'
+      - '.github/workflows/deploy-pwa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: kfu-pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract latest static PWA and original skill references
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import re, pathlib, zipfile, os
+          root=pathlib.Path.cwd(); out=pathlib.Path(os.environ['RUNNER_TEMP'])/'kfu-pages';out.mkdir()
+          candidates=[]
+          for p in root.glob('KFU-PWA-v*.zip'):
+              m=re.fullmatch(r'KFU-PWA-v(\d+(?:\.\d+)+)(?:-[\w.-]+)?\.zip',p.name)
+              if m: candidates.append((tuple(int(x) for x in m[1].split('.')),p))
+          assert candidates,'No KFU PWA ZIP found'
+          version,p=max(candidates,key=lambda x:(x[0],x[1].name));assert version>=(0,4),'Upload static V0.4 or newer'
+          print('Deploying',p.name)
+          required=['index.html','app.js','core.js','style.css','manifest.webmanifest','sw.js','icon-192.png','icon-512.png']
+          with zipfile.ZipFile(p) as z:
+              for n in required:
+                  assert z.getinfo(n).file_size<=5*1024*1024,n
+                  (out/n).write_bytes(z.read(n))
+          refs=['SKILL.md','kit-api.md','beats.md','gaya.md','naskah.md','model.js','state.js','beats.json']
+          (out/'skill').mkdir()
+          with zipfile.ZipFile(root/'KFU-PWA-v0.1.zip') as z:
+              for n in refs:
+                  matches=[x for x in z.namelist() if x.endswith('/skill/'+n) or x=='skill/'+n]
+                  assert len(matches)==1 and z.getinfo(matches[0]).file_size<=1024*1024,'Missing original ref: '+n
+                  (out/'skill'/n).write_bytes(z.read(matches[0]))
+          (out/'.nojekyll').touch()
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/kfu-pages
+      - uses: actions/deploy-pages@v4
+        id: deployment
+
