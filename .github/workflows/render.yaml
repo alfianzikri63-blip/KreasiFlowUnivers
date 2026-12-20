@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'KFU-PWA-v*.zip'
+      - 'KreasiFlow-Universal-Source.zip'
       - '.github/workflows/deploy-pwa.yml'
   workflow_dispatch:
 permissions:
@@ -47,6 +48,17 @@ jobs:
                   matches=[x for x in z.namelist() if x.endswith('/skill/'+n) or x=='skill/'+n]
                   assert len(matches)==1 and z.getinfo(matches[0]).file_size<=1024*1024,'Missing original ref: '+n
                   (out/'skill'/n).write_bytes(z.read(matches[0]))
+          # Original KFU APK skill documents; data only, never execute archive code.
+          skill_names=['bedah-klasik','bedah-tubuh-klasik','3d-science-animation-director','psych-parable','bedah-medis-mitos-3d','isometric-3d-explainer']
+          (out/'skills').mkdir()
+          with zipfile.ZipFile(root/'KreasiFlow-Universal-Source.zip') as z:
+              for n in skill_names:
+                  entry='app/src/main/assets/skills/'+n+'.md'
+                  info=z.getinfo(entry)
+                  assert 0<info.file_size<=200000,entry
+                  data=z.read(info)
+                  assert data.decode('utf-8').strip(),entry
+                  (out/'skills'/(n+'.md')).write_bytes(data)
           (out/'.nojekyll').touch()
           PY
       - uses: actions/configure-pages@v5
@@ -55,4 +67,3 @@ jobs:
           path: ${{ runner.temp }}/kfu-pages
       - uses: actions/deploy-pages@v4
         id: deployment
-
