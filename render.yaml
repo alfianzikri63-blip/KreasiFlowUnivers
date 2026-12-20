@@ -1,0 +1,29 @@
+# KreasiFlow Universal PWA v0.3
+# Place this file at the root of KreasiFlowUnivers, not in .github/workflows.
+services:
+  - type: web
+    name: kfu-studio
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: commit
+    healthCheckPath: /
+    envVars:
+      - key: KFU_ACCESS_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        value: alfianzikri63-blip/BedahKlasik
+      - key: GITHUB_REF
+        value: main
+      - key: GITHUB_WORKFLOW
+        value: kfu-staged-render.yml
+      - key: KFU_DATA
+        value: /data
